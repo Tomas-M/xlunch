@@ -191,14 +191,15 @@ void update_background_images()
     }
 }
 
-void draw_text_with_shadow(int posx, int posy, char * text, color_t color) {
+// Draw the classic label shadow with the same font as the foreground.
+void draw_text_with_shadow(text_font_t font, int posx, int posy, const char *text, color_t color) {
     imlib_context_set_color(shadow_color.r, shadow_color.g, shadow_color.b, shadow_color.a);
-    imlib_text_draw(posx +1, posy +1, text);
-    imlib_text_draw(posx +1, posy +2, text);
-    imlib_text_draw(posx +2, posy +2, text);
+    text_draw(font, posx +1, posy +1, text);
+    text_draw(font, posx +1, posy +2, text);
+    text_draw(font, posx +2, posy +2, text);
 
     imlib_context_set_color(color.r, color.g, color.b, color.a);
-    imlib_text_draw(posx, posy, text);
+    text_draw(font, posx, posy, text);
 }
 
 void renderEntry(Imlib_Image buffer, node_t * current, int up_x, int up_y) {
@@ -245,11 +246,10 @@ void renderEntry(Imlib_Image buffer, node_t * current, int up_x, int up_y) {
         }
     }
     /* draw text under icon */
-    Imlib_Font font = load_font();
-    if (font && !no_title)
+    if (!no_title)
     {
+        text_font_t font = load_font();
         imlib_context_set_image(buffer);
-        imlib_context_set_font(font);
 
         // Keep label geometry stable across hover redraws; recompute it after resizing.
         if (current->text_cell_width != cell_width)
@@ -261,7 +261,7 @@ void renderEntry(Imlib_Image buffer, node_t * current, int up_x, int up_y) {
                 strncpyutf8(current->display_title,current->title,sz);
                 if(sz != osz)
                     strcat(current->display_title,"..");
-                imlib_get_text_size(current->display_title, &current->text_width, NULL);
+                text_size(font, current->display_title, &current->text_width, NULL);
                 sz--;
             } while(current->text_width > cell_width-(text_after ? (icon_size != 0 ? icon_padding*2 : icon_padding) + icon_size + text_padding : 2*text_padding) && sz>0);
             current->text_cell_width=cell_width;
@@ -272,12 +272,12 @@ void renderEntry(Imlib_Image buffer, node_t * current, int up_x, int up_y) {
         else d=0;
 
         if (text_after) {
-            draw_text_with_shadow(current->x - up_x + (text_other_side ? text_padding : (icon_size != 0 ? (padding_swap ? icon_padding*2 : icon_padding + text_padding) : icon_padding) + icon_size), current->y - up_y + cell_height/2 - font_height/2, current->display_title, text_color);
+            draw_text_with_shadow(font, current->x - up_x + (text_other_side ? text_padding : (icon_size != 0 ? (padding_swap ? icon_padding*2 : icon_padding + text_padding) : icon_padding) + icon_size), current->y - up_y + cell_height/2 - font_height/2, current->display_title, text_color);
         } else {
-            draw_text_with_shadow(current->x - up_x + cell_width/2 - current->text_width/2, current->y - up_y + (text_other_side ? text_padding : (padding_swap ? icon_v_padding*2 : icon_v_padding + text_padding) + icon_size), current->display_title, text_color);
+            draw_text_with_shadow(font, current->x - up_x + cell_width/2 - current->text_width/2, current->y - up_y + (text_other_side ? text_padding : (padding_swap ? icon_v_padding*2 : icon_v_padding + text_padding) + icon_size), current->display_title, text_color);
         }
 
         /* free the font */
-        imlib_free_font();
+        text_font_free(font);
     }
 }

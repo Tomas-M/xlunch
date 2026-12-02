@@ -80,15 +80,15 @@ static ui_rect_t legacy_button_rect(button_t *button)
         button->y<0 ? screen_height+button->y+1-button->h : button->y,button->w,button->h};
 }
 
-// Load scaled fonts through the existing Imlib2 font cache.
-static Imlib_Font focus_font(const char *key)
+// Load the configured font at the profile's pixel scale.
+static text_font_t focus_font(const char *key)
 {
     const char *description=ui_value(key);
     if (!*description) description=ui_value("fonts.body");
     if (!*description) description=ui_value("fonts.entries");
     const char *slash=strrchr(description,'/'); char *scaled=NULL;
     if (slash) asprintf(&scaled,"%.*s/%d",(int)(slash-description),description,(int)lround(atof(slash+1)*ui_scale()));
-    Imlib_Font font=imlib_load_font(scaled ? scaled : description); free(scaled);
+    text_font_t font=text_font_load(scaled ? scaled : description); free(scaled);
     if (!font) { fprintf(stderr,"Could not load Focus font: %s\n",description); exit(FONTERROR); }
     return font;
 }
@@ -96,8 +96,8 @@ static Imlib_Font focus_font(const char *key)
 // Measure fonts before laying out visible components.
 static int line_height(const char *key)
 {
-    Imlib_Font font=focus_font(key); imlib_context_set_font(font);
-    int height=imlib_get_maximum_font_ascent()-imlib_get_maximum_font_descent(); imlib_free_font(); return height;
+    text_font_t font=focus_font(key);
+    int height=text_font_height(font); text_font_free(font); return height;
 }
 
 // Measure a rounded rectangle at pixel centers for consistent edge coverage.
@@ -167,13 +167,13 @@ static void text(Imlib_Image buffer, const char *value, const char *font_key, ui
                  color_t color, text_alignment_t alignment, int ox, int oy)
 {
     if (!*value || rect.w<=0 || rect.h<=0) return;
-    Imlib_Font font=focus_font(font_key); imlib_context_set_font(font); imlib_context_set_image(buffer);
-    char *label=strdup(value); int width,height; imlib_get_text_size(label,&width,&height);
+    text_font_t font=focus_font(font_key); imlib_context_set_image(buffer);
+    char *label=strdup(value); int width,height; text_size(font,label,&width,&height);
     size_t length=strlen(value);
     while (width>rect.w && length)
     {
         length--; while (length && ((unsigned char)value[length]&0xc0)==0x80) length--;
-        free(label); asprintf(&label,"%.*s…",(int)length,value); imlib_get_text_size(label,&width,&height);
+        free(label); asprintf(&label,"%.*s…",(int)length,value); text_size(font,label,&width,&height);
     }
     if (width<=rect.w)
     {
@@ -181,9 +181,9 @@ static void text(Imlib_Image buffer, const char *value, const char *font_key, ui
         int x=rect.x-ox;
         if (alignment==TEXT_CENTER) x+=(rect.w-width)/2;
         else if (alignment==TEXT_RIGHT) x+=rect.w-width;
-        imlib_text_draw(x,rect.y-oy+(rect.h-height)/2,label);
+        text_draw(font,x,rect.y-oy+(rect.h-height)/2,label);
     }
-    free(label); imlib_free_font();
+    free(label); text_font_free(font);
 }
 
 // Measure and right-align keycaps, omitting helper labels when the footer is narrow.
@@ -193,16 +193,16 @@ static int footer_shortcuts(Imlib_Image buffer, int ox, int oy)
     const char *labels[]={"",ui_value("footer.select_text"),ui_value("footer.open_text"),ui_value("footer.close_text")};
     int widths[4],label_widths[4],height=line_height("fonts.footer")+px("footer.key_padding")*2;
     int gap=px("footer.key_gap"),group_gap=px("footer.shortcut_gap"),total=0,key_total=0;
-    Imlib_Font font=focus_font("fonts.footer"); imlib_context_set_font(font);
+    text_font_t font=focus_font("fonts.footer");
     for (int i=0;i<4;i++)
     {
-        int h; imlib_get_text_size(keys[i],&widths[i],&h); imlib_get_text_size(labels[i],&label_widths[i],&h);
+        int h; text_size(font,keys[i],&widths[i],&h); text_size(font,labels[i],&label_widths[i],&h);
         widths[i]=fmax(height,widths[i]+px("footer.key_padding")*2);
         int spacing=i==1 ? gap : group_gap;
         key_total+=widths[i]+(i ? spacing : 0);
         total+=widths[i]+(i ? spacing : 0)+(label_widths[i] ? gap+label_widths[i] : 0);
     }
-    imlib_free_font();
+    text_font_free(font);
     int available=footer_rect.w-px("footer.padding")*2,show_labels=total<=available;
     if (!show_labels) total=key_total;
     int x=footer_rect.x+footer_rect.w-px("footer.padding")-total;
@@ -579,14 +579,14 @@ static void tile_label(Imlib_Image buffer, node_t *entry, int y, int ox, int oy,
     int lines=ui_number("grid.label_lines"),padding=px("grid.padding"),height=line_height("fonts.entries");
     if (!lines) return;
     const char *value=entry->name ? entry->name : entry->title; size_t offset=0,length=strlen(value);
-    Imlib_Font font=focus_font("fonts.entries"); imlib_context_set_font(font);
+    text_font_t font=focus_font("fonts.entries");
     for (int line=0;line<lines && offset<length;line++)
     {
         size_t end=length;
         if (line<lines-1)
         {
             int width;
-            do { char *part=strndup(value+offset,end-offset); imlib_get_text_size(part,&width,NULL); free(part);
+            do { char *part=strndup(value+offset,end-offset); text_size(font,part,&width,NULL); free(part);
                  if (width<=cell_width-padding*2) break;
                  end--; while (end>offset && ((unsigned char)value[end]&0xc0)==0x80) end--;
             } while (end>offset);
@@ -597,9 +597,8 @@ static void tile_label(Imlib_Image buffer, node_t *entry, int y, int ox, int oy,
         char *part=strndup(value+offset,end-offset);
         text(buffer,part,"fonts.entries",(ui_rect_t){entry->x+padding,y+line*height,cell_width-padding*2,height},color,1,ox,oy);
         free(part); offset=end; while (offset<length && isspace((unsigned char)value[offset])) offset++;
-        imlib_context_set_font(font);
     }
-    imlib_free_font();
+    text_font_free(font);
 }
 
 // Fade clipped tiles into the actual background, preserving transparent profiles.
@@ -676,9 +675,9 @@ static ui_rect_t query_label(void)
 // Measure a UTF-8 prefix at the same font size used by the search field.
 static int query_width(size_t length)
 {
-    Imlib_Font font=focus_font("fonts.search"); imlib_context_set_font(font);
-    char *prefix=strndup(commandline,length); int width; imlib_get_text_size(prefix,&width,NULL);
-    free(prefix); imlib_free_font(); return width;
+    text_font_t font=focus_font("fonts.search");
+    char *prefix=strndup(commandline,length); int width; text_size(font,prefix,&width,NULL);
+    free(prefix); text_font_free(font); return width;
 }
 
 // Move only across complete UTF-8 characters, including at either end of the input.
@@ -818,7 +817,7 @@ void focus_render(Imlib_Image buffer, int ox, int oy)
         ui_rect_t label=query_label();
         query_cursor=fmin(query_cursor,strlen(commandline));
         int caret=query_width(query_cursor),width,height;
-        Imlib_Font font=focus_font("fonts.search"); imlib_context_set_font(font); imlib_get_text_size(value,&width,&height);
+        text_font_t font=focus_font("fonts.search"); text_size(font,value,&width,&height);
         query_scroll=fmax(0,fmin(query_scroll,*commandline ? width-label.w+2 : 0));
         if (keyboard_target==5000)
         {
@@ -833,17 +832,17 @@ void focus_render(Imlib_Image buffer, int ox, int oy)
                 ui_color("search.selected_background",ui_color("colors.selected",transparent)),ui_color("search.selected_border",ui_color("colors.selected_border",transparent)),ox,oy);
         color_t query_color=*commandline ? ui_color("search.text",foreground) : ui_color("search.placeholder_color",muted);
         if (over) query_color=ui_color("search.hover_text",query_color);
-        imlib_context_set_image(buffer); imlib_context_set_font(font); imlib_context_set_color(query_color.r,query_color.g,query_color.b,query_color.a);
-        imlib_text_draw(label.x-query_scroll-ox,label.y+(label.h-height)/2-oy,value);
+        imlib_context_set_image(buffer); imlib_context_set_color(query_color.r,query_color.g,query_color.b,query_color.a);
+        text_draw(font,label.x-query_scroll-ox,label.y+(label.h-height)/2-oy,value);
         int selection_left=fmax(label.x,selection_x),selection_right=fmin(label.x+label.w,selection_x+selection_width);
         if (selection_right>selection_left)
         {
             imlib_context_set_cliprect(selection_left-ox,label.y-oy,selection_right-selection_left,label.h);
             color_t selected_color=ui_color("search.selected_text",query_color);
             imlib_context_set_color(selected_color.r,selected_color.g,selected_color.b,selected_color.a);
-            imlib_text_draw(label.x-query_scroll-ox,label.y+(label.h-height)/2-oy,value);
+            text_draw(font,label.x-query_scroll-ox,label.y+(label.h-height)/2-oy,value);
         }
-        imlib_free_font(); imlib_context_set_cliprect(label.x-ox,label.y-oy,label.w,label.h);
+        text_font_free(font); imlib_context_set_cliprect(label.x-ox,label.y-oy,label.w,label.h);
         if (focus_input_timeout()>=0 && query_caret_visible)
         {
             box(buffer,(ui_rect_t){label.x+caret-query_scroll,label.y+(label.h-size)/2,fmax(1,lround(ui_scale())),size},0,0,ui_color("colors.accent",foreground),transparent,ox,oy);

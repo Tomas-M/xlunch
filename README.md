@@ -75,6 +75,12 @@ For Fedora:
 sudo dnf install imlib2-devel libX11-devel
 ```
 
+Use `make PANGO=1` to enable Pango and Fontconfig fallback and shaping for UTF-8
+text in both Focus and classic mode. On Debian-based distributions this build
+also uses `pkg-config` and `libpango1.0-dev`. Fonts keep the `name/size` format in
+pixels. Pango builds accept family and style names like `DejaVu Sans Bold/14` in
+addition to font filenames. A plain `make` builds with the Imlib2 text renderer.
+
 Package builders can use `make GENERATE_ENTRIES=0` and
 `make install DESTDIR=/path/to/package GENERATE_ENTRIES=0` to skip generating
 `entries.dsv` from the build host. Generate or supply the target system's entries

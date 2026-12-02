@@ -252,12 +252,20 @@ pid_t fork_detached(void);
 int parse_entries(void);
 void parse_button(char *button_spec);
 void set_clicked(node_t * cell, int clicked);
-Imlib_Font load_default_font();
-int get_font_height(Imlib_Font font);
-Imlib_Font load_font();
-Imlib_Font load_prompt_font();
+#ifdef XLUNCH_PANGO
+typedef struct _PangoLayout *text_font_t;
+#else
+typedef Imlib_Font text_font_t;
+#endif
+text_font_t text_font_load(const char *spec);
+void text_font_free(text_font_t font);
+int text_font_height(text_font_t font);
+void text_size(text_font_t font, const char *text, int *width, int *height);
+void text_draw(text_font_t font, int x, int y, const char *text);
+text_font_t load_font();
+text_font_t load_prompt_font();
 void update_background_images();
-void draw_text_with_shadow(int posx, int posy, char * text, color_t color);
+void draw_text_with_shadow(text_font_t font, int posx, int posy, const char *text, color_t color);
 void parse_config(FILE *input);
 void handle_option(int c, char *optarg);
 void init(int argc, char **argv);

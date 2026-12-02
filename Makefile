@@ -2,6 +2,13 @@ CC = gcc
 LDFLAGS = -lImlib2 -lX11 -lm -ldl
 CFLAGS ?= -O2 -s
 GENERATE_ENTRIES ?= 1
+PANGO ?= 0
+PKG_CONFIG ?= pkg-config
+
+ifeq ($(PANGO),1)
+PANGO_CFLAGS = -DXLUNCH_PANGO $(shell $(PKG_CONFIG) --cflags pangocairo pangofc fontconfig)
+PANGO_LIBS = $(shell $(PKG_CONFIG) --libs pangocairo pangofc fontconfig)
+endif
 #CFLAGS ?= -ggdb -g3 # For debugging
 
 all: xlunch
@@ -52,14 +59,19 @@ test: xlunch
 
 SOURCES = $(wildcard src/*.c)
 
-xlunch: $(SOURCES) $(wildcard src/*.h)
-	$(CC) $(SOURCES) -o xlunch $(LDFLAGS) $(CFLAGS)
+xlunch: $(SOURCES) $(wildcard src/*.h) .xlunch-pango
+	$(CC) $(CPPFLAGS) $(PANGO_CFLAGS) $(SOURCES) -o $@ $(LDFLAGS) $(PANGO_LIBS) $(CFLAGS)
+
+# Relink when switching the text backend in an existing build.
+.PHONY: FORCE
+.xlunch-pango: FORCE
+	@printf '%s\n' '$(if $(filter 1,$(PANGO)),1,0)' | cmp -s - $@ || printf '%s\n' '$(if $(filter 1,$(PANGO)),1,0)' > $@
 
 entries.dsv:
 	bash extra/genentries > entries.dsv
 
 clean:
-	rm -f xlunch
+	rm -f xlunch .xlunch-pango
 	rm -f entries.dsv
 
 release:

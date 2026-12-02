@@ -438,8 +438,8 @@ int main(int argc, char **argv){
     /* set the font cache to 512Kb - again to avoid re-loading */
     imlib_set_font_cache_size(512 * screen_width);
     /* Preload fonts so that recalc can know their sizes */
-    load_font();
-    load_prompt_font();
+    text_font_free(load_font());
+    text_font_free(load_prompt_font());
     recalc_cells();
     /* set the maximum number of colors to allocate for 8bpp and less to 128 */
     imlib_set_color_usage(128);
@@ -827,17 +827,16 @@ int main(int argc, char **argv){
 
                 /* draw prompt */
                 if (!no_prompt) {
-                    Imlib_Font font = load_prompt_font();
+                    text_font_t font = load_prompt_font();
                     if (font)
                     {
-                        imlib_context_set_font(font);
                         if(upside_down) {
-                            draw_text_with_shadow(prompt_x - up_x, (screen_height - prompt_font_height) - (prompt_y - up_y), commandlinetext, prompt_color);
+                            draw_text_with_shadow(font, prompt_x - up_x, (screen_height - prompt_font_height) - (prompt_y - up_y), commandlinetext, prompt_color);
                         } else {
-                            draw_text_with_shadow(prompt_x - up_x, prompt_y - up_y, commandlinetext, prompt_color);
+                            draw_text_with_shadow(font, prompt_x - up_x, prompt_y - up_y, commandlinetext, prompt_color);
                         }
                         /* free the font */
-                        imlib_free_font();
+                        text_font_free(font);
                     }
                 }
 
