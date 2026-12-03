@@ -108,6 +108,8 @@ extern int x11_fd;
 extern struct pollfd eventfds[3];
 extern XIM im;
 extern XIC ic;
+void input_spot(int x, int y);
+char *lookup_input(XKeyPressedEvent *event, KeySym *key);
 extern int screen;
 extern int screen_width;
 extern int screen_height;

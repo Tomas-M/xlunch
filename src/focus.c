@@ -834,6 +834,7 @@ void focus_render(Imlib_Image buffer, int ox, int oy)
             if (caret<query_scroll) query_scroll=caret;
             if (caret-query_scroll>=label.w-2) query_scroll=caret-label.w+2;
         }
+        input_spot(label.x+caret-query_scroll,label.y+label.h);
         imlib_context_set_cliprect(label.x-ox,label.y-oy,label.w,label.h);
         size_t start=query_anchor<query_cursor ? query_anchor : query_cursor,end=query_anchor>query_cursor ? query_anchor : query_cursor;
         int selection_x=label.x+query_width(start)-query_scroll,selection_width=query_width(end)-query_width(start);
@@ -1179,9 +1180,9 @@ static void activate_target(int target)
 static void focus_key(XEvent *event)
 {
     query_cursor=fmin(query_cursor,strlen(commandline));
-    KeySym key=NoSymbol; Status status=0; char *input=calloc(128,1); int count=Xutf8LookupString(ic,&event->xkey,input,127,&key,&status);
-    if (status==XBufferOverflow) { input=realloc(input,count+1); count=Xutf8LookupString(ic,&event->xkey,input,count,&key,&status); }
-    input[count]=0;
+    KeySym key;
+    char *input=lookup_input(&event->xkey,&key);
+    if (!input) return;
     if (confirm_action>=0)
     {
         if (key==XK_Escape) confirm_action=-1;
@@ -1285,7 +1286,7 @@ static void focus_key(XEvent *event)
         else if (key==XK_BackSpace) query_edit(control ? query_word(query_cursor,-1) : query_step(query_cursor,-1),query_cursor,"");
         else query_edit(query_cursor,control ? query_word(query_cursor,1) : query_step(query_cursor,1),"");
     }
-    else if (count>0 && !(event->xkey.state&(ControlMask|Mod1Mask)) && (unsigned char)input[0]>=32)
+    else if (*input && !(event->xkey.state&(ControlMask|Mod1Mask)) && (unsigned char)input[0]>=32)
     {
         query_edit(fmin(query_anchor,query_cursor),fmax(query_anchor,query_cursor),input);
     }

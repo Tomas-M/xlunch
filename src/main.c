@@ -32,6 +32,7 @@ struct pollfd eventfds[3]={{.fd=-1},{.fd=-1},{.fd=-1}};
 
 XIM im;
 XIC ic;
+static int input_position;
 
 int screen;
 int screen_width;
@@ -245,12 +246,94 @@ void restack()
     else if (!windowed) XRaiseWindow(disp,win);
 }
 
+// A closed server also invalidates its input context.
+static void input_closed(XIM handle, XPointer client, XPointer call)
+{
+    (void)handle; (void)client; (void)call;
+    im=NULL; ic=NULL; input_position=0;
+}
+
+// Use the session's input service when available and keep Xlib's local input as a fallback.
+static int open_input_method(int local)
+{
+    if (!XSetLocaleModifiers(local ? "@im=none" : "")) return 0;
+    im=XOpenIM(disp,NULL,NULL,NULL);
+    if (!im) return 0;
+    if (!local)
+    {
+        XIMStyles *styles=NULL;
+        if (!XGetIMValues(im,XNQueryInputStyle,&styles,NULL) && styles)
+        {
+            for (unsigned short i=0;i<styles->count_styles;i++)
+                if (styles->supported_styles[i]==(XIMPreeditPosition|XIMStatusNothing))
+                {
+                    XPoint spot={0,0};
+                    XVaNestedList attrs=XVaCreateNestedList(0,XNSpotLocation,&spot,NULL);
+                    ic=XCreateIC(im,XNInputStyle,XIMPreeditPosition|XIMStatusNothing,
+                                 XNClientWindow,win,XNFocusWindow,win,XNPreeditAttributes,attrs,NULL);
+                    XFree(attrs);
+                    input_position=ic!=NULL;
+                    break;
+                }
+            XFree(styles);
+        }
+    }
+    if (!ic) ic=XCreateIC(im,XNInputStyle,XIMPreeditNothing|XIMStatusNothing,XNClientWindow,win,NULL);
+    if (ic)
+    {
+        XIMCallback closed={.callback=input_closed};
+        XSetIMValues(im,XNDestroyCallback,&closed,NULL);
+        const char *modifiers=getenv("XMODIFIERS");
+        input_position=!local && (input_position || (modifiers && *modifiers));
+        return 1;
+    }
+    XCloseIM(im); im=NULL;
+    return 0;
+}
+
+// Move the candidate anchor only when the rendered caret moves.
+void input_spot(int x, int y)
+{
+    static XPoint last={-1,-1};
+    if (!ic || !input_position || (last.x==x && last.y==y)) return;
+    last=(XPoint){x,y};
+    XVaNestedList attrs=XVaCreateNestedList(0,XNSpotLocation,&last,NULL);
+    XSetICValues(ic,XNPreeditAttributes,attrs,NULL);
+    XFree(attrs);
+}
+
+// XIM may deliver several UTF-8 characters in one commit without a keysym.
+char *lookup_input(XKeyPressedEvent *event, KeySym *key)
+{
+    int capacity=127,count=0;
+    char *text=malloc(capacity+1);
+    if (!text) return NULL;
+    Status status=XLookupNone;
+    *key=NoSymbol;
+    if (!ic && open_input_method(1)) XSetICFocus(ic);
+    if (ic) count=Xutf8LookupString(ic,event,text,capacity,key,&status);
+    if (status==XBufferOverflow)
+    {
+        capacity=count;
+        char *larger=realloc(text,capacity+1);
+        if (!larger) { free(text); return NULL; }
+        text=larger;
+        count=Xutf8LookupString(ic,event,text,capacity,key,&status);
+    }
+    if (status!=XLookupKeySym && status!=XLookupBoth) *key=NoSymbol;
+    if (status!=XLookupChars && status!=XLookupBoth) count=0;
+    text[count]='\0';
+    return text;
+}
+
 void cleanup()
 {
     cache_cancel();
     focus_cleanup();
     flock(lock, LOCK_UN | LOCK_NB);
     // destroy window, disconnect display, and exit
+    if (ic) XDestroyIC(ic);
+    if (im) XCloseIM(im);
     XDestroyWindow(disp,win);
     XFlush(disp);
     XCloseDisplay(disp);
@@ -520,21 +603,9 @@ int main(int argc, char **argv){
     if (force_reposition)
        XMoveWindow(disp,win,uposx,uposy);
 
-    // prepare for keyboard UTF8 input
-    if (XSetLocaleModifiers("@im=none") == NULL) {
-        cleanup();
-        exit(LOCALEERROR);
-    }
-    im = XOpenIM(disp, NULL, NULL, NULL);
-    if (im == NULL) {
-        fputs("Could not open input method\n", stdout);
-        cleanup();
-        exit(INPUTMERROR);
-    }
-
-    ic = XCreateIC(im, XNInputStyle, XIMPreeditNothing | XIMStatusNothing, XNClientWindow, win, NULL);
-    if (ic == NULL) {
-        fprintf(stderr,"Could not open input context, without it we can't properly handle UTF8\n");
+    if (!open_input_method(0) && !open_input_method(1))
+    {
+        fputs("Could not open input context\n",stderr);
         cleanup();
         exit(INPUTCERROR);
     }
@@ -615,8 +686,8 @@ int main(int argc, char **argv){
                     if (ev.type==ButtonPress && ev.xbutton.button<=Button3) pointer_buttons|=1U<<ev.xbutton.button;
                     if (ev.type==ButtonRelease && ev.xbutton.button<=Button3) pointer_buttons&=~(1U<<ev.xbutton.button);
 
-                    // allow through only UTF8 events
-                    if (XFilterEvent(&ev, win)) continue;
+                    // Route XIM messages through their transport window as well as the launcher.
+                    if (XFilterEvent(&ev, None)) continue;
                     if (focus_mode && focus_event(&ev)) continue;
 
                     switch (ev.type)
@@ -629,10 +700,13 @@ int main(int argc, char **argv){
                         break;
 
                     case FocusIn:
+                        if (!ic) open_input_method(1);
+                        if (ic && ev.xfocus.mode==NotifyNormal && ev.xfocus.detail!=NotifyInferior) XSetICFocus(ic);
                         restack();
                         break;
 
                     case FocusOut:
+                        if (ic && ev.xfocus.mode==NotifyNormal && ev.xfocus.detail!=NotifyInferior) XUnsetICFocus(ic);
                         if (focus_lost_terminate)
                         {
                             // Grabs and focus moves into child windows do not leave the launcher.
@@ -834,6 +908,13 @@ int main(int argc, char **argv){
                             draw_text_with_shadow(font, prompt_x - up_x, (screen_height - prompt_font_height) - (prompt_y - up_y), commandlinetext, prompt_color);
                         } else {
                             draw_text_with_shadow(font, prompt_x - up_x, prompt_y - up_y, commandlinetext, prompt_color);
+                        }
+                        if (input_position)
+                        {
+                            int width;
+                            text_size(font,commandlinetext,&width,NULL);
+                            int y=upside_down ? screen_height-prompt_y : prompt_y+prompt_font_height;
+                            input_spot(prompt_x+width,y);
                         }
                         /* free the font */
                         text_font_free(font);

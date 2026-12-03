@@ -445,20 +445,16 @@ void handle_option(int c, char *optarg) {
                 current_shortcut->entry = NULL;
                 current_shortcut->next = NULL;
                 if (( lb & 0x80 ) == 0 ) {          // lead bit is zero, must be a single ascii
-                    current_shortcut->key = malloc(sizeof(char));
-                    memcpy(current_shortcut->key, &optarg[i], sizeof(char));
+                    current_shortcut->key = strndup(&optarg[i], 1);
                     i+=1;
                 } else if (( lb & 0xE0 ) == 0xC0 ) {  // 110x xxxx
-                    current_shortcut->key = malloc(sizeof(char)*2);
-                    memcpy(current_shortcut->key, &optarg[i], sizeof(char)*2);
+                    current_shortcut->key = strndup(&optarg[i], 2);
                     i+=2;
                 } else if (( lb & 0xF0 ) == 0xE0 ) { // 1110 xxxx
-                    current_shortcut->key = malloc(sizeof(char)*3);
-                    memcpy(current_shortcut->key, &optarg[i], sizeof(char)*3);
+                    current_shortcut->key = strndup(&optarg[i], 3);
                     i+=3;
                 } else if (( lb & 0xF8 ) == 0xF0 ) { // 1111 0xxx
-                    current_shortcut->key = malloc(sizeof(char)*4);
-                    memcpy(current_shortcut->key, &optarg[i], sizeof(char)*4);
+                    current_shortcut->key = strndup(&optarg[i], 4);
                     i+=4;
                 } else {
                    printf( "Unrecognized lead byte in shortcut (%02x)\n", lb );

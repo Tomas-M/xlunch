@@ -166,11 +166,9 @@ void handleButtonRelease(XEvent ev) {
 
 void handleKeyPress(XEvent ev) {
     // keyboard events
-    int count = 0;
-    KeySym keycode = 0;
-    Status status = 0;
-    char kbdbuf[20]= {0};
-    count = Xutf8LookupString(ic, (XKeyPressedEvent*)&ev, kbdbuf, 20, &keycode, &status);
+    KeySym keycode;
+    char *kbdbuf=lookup_input(&ev.xkey,&keycode);
+    if (!kbdbuf) return;
 
     if (keycode==XK_Escape && !desktop_mode)
     {
@@ -228,25 +226,31 @@ void handleKeyPress(XEvent ev) {
         }
         i = hovered_entry + i;
         hover_entry(i);
+        free(kbdbuf);
         return;
     }
 
     if (keycode==XK_Delete || keycode==XK_BackSpace)
         pop_key();
-    else if (count>1 || (count==1 && kbdbuf[0]>=32)){ // ignore unprintable characterrs
-        if (!no_prompt) push_key(kbdbuf);
-        shortcut_t *shortcut = shortcuts;
-        while(shortcut != NULL) {
-            for(int i = 0; i < count; i++){
-                if (kbdbuf[i] != shortcut->key[i]) {
-                    break;
-                } else if (i == count-1) {
-                    ui_activate(shortcut->entry);
-                }
+    else if ((unsigned char)kbdbuf[0]>=32)
+    {
+        // Store a full commit as UTF-8 characters so Backspace still removes one character.
+        size_t length=strlen(commandline)+strlen(kbdbuf);
+        if (!no_prompt && length<sizeof(commandline) && length+strlen(prompt)+2<=sizeof(commandlinetext))
+        {
+            for (char *p=kbdbuf; *p;)
+            {
+                char *next=p+1;
+                while (((unsigned char)*next&0xc0)==0x80) next++;
+                char saved=*next;
+                *next='\0'; push_key(p); *next=saved;
+                p=next;
             }
-            shortcut = shortcut->next;
         }
+        for (shortcut_t *shortcut=shortcuts;shortcut;shortcut=shortcut->next)
+            if (!strcmp(kbdbuf,shortcut->key)) ui_activate(shortcut->entry);
     }
+    free(kbdbuf);
 
     joincmdline();
     joincmdlinetext();
