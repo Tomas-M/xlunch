@@ -5,7 +5,7 @@
 
 int rebuild_cache;
 static pid_t worker;
-static char *cache_file,*temporary_file;
+static char *cache_file,*icons_file,*temporary_file;
 static int pending_refresh;
 typedef struct cached_position { char *id; int x,y,w,h; } cached_position_t;
 static cached_position_t *previous_positions;
@@ -75,7 +75,16 @@ static void cache_path(void)
     if (!base || *base!='/') { asprintf(&default_base,"%s/.cache",home); base=default_base; }
     mkdir(base,0700);
     char *directory; asprintf(&directory,"%s/xlunch",base); mkdir(directory,0700); free(default_base);
-    asprintf(&cache_file,"%s/%016llx",directory,(unsigned long long)hash); free(directory);
+    asprintf(&cache_file,"%s/%016llx.catalog",directory,(unsigned long long)hash);
+
+    // Share resolved paths and pixels across message locales and translated UI profiles.
+    uint64_t icons_hash=14695981039346656037ULL;
+    for (int i=0;i<3;i++) icons_hash=cache_hash(icons_hash,getenv(variables[i]));
+    icons_hash=cache_hash(icons_hash,ui_value("icons.theme"));
+    icons_hash=cache_hash(icons_hash,ui_system_icon_theme());
+    snprintf(dimensions,sizeof(dimensions),"%d:%d:%d:%d:%d",tint.r,tint.g,tint.b,tint.a,*(unsigned char *)&endian);
+    icons_hash=cache_hash(icons_hash,dimensions);
+    asprintf(&icons_file,"%s/%016llx.icons",directory,(unsigned long long)icons_hash); free(directory);
 }
 
 // Bound all reads to the validated file and checksum all bytes written.
@@ -133,29 +142,50 @@ static node_t *cache_catalog(cache_io_t *io)
     return catalog;
 }
 
-// Validate the whole snapshot before replacing any live catalog or icon pixels.
+// Verify a snapshot before allocating catalog records or prepared images.
+static unsigned char *cache_read(const char *path, const char *magic, cache_io_t *io)
+{
+    FILE *file=fopen(path,"rb"); if (!file) return NULL;
+    struct stat info;
+    if (fstat(fileno(file),&info) || info.st_size<16 || info.st_size>256*1024*1024) { fclose(file); return NULL; }
+    size_t size=info.st_size; unsigned char *data=malloc(size);
+    int valid=data && fread(data,1,size,file)==size; fclose(file);
+    if (!valid) { free(data); return NULL; }
+    uint32_t hash=2166136261U,expected; memcpy(&expected,data+size-4,4);
+    for (size_t i=0;i<size-4;i++) hash=(hash^data[i])*16777619U;
+    if (hash!=expected || memcmp(data,magic,8)) { free(data); return NULL; }
+    *io=(cache_io_t){.position=data+8,.end=data+size-4,.valid=1};
+    return data;
+}
+
+// Keep icon lookup fast even when the current language has no catalog snapshot.
+static void cache_load_icons(void)
+{
+    cache_io_t io;
+    unsigned char *data=cache_read(icons_file,"XLIMAGES",&io);
+    if (!data) return;
+    ui_icons_cache(&io);
+    if (!io.valid || io.position!=io.end) ui_icons_reset();
+    free(data);
+}
+
+// Validate the localized entries before replacing the live catalog.
 int cache_load(int refresh)
 {
     cache_path(); if (!cache_file) return 0;
-    FILE *file=fopen(cache_file,"rb"); if (!file) return 0;
-    struct stat info;
-    if (fstat(fileno(file),&info) || info.st_size<16 || info.st_size>256*1024*1024) { fclose(file); return 0; }
-    size_t size=info.st_size; unsigned char *data=malloc(size);
-    int valid=fread(data,1,size,file)==size; fclose(file);
-    if (!valid) { free(data); return 0; }
-    uint32_t hash=2166136261U,expected; memcpy(&expected,data+size-4,4);
-    for (size_t i=0;i<size-4 && valid;i++) hash=(hash^data[i])*16777619U;
-    if (!valid || hash!=expected || memcmp(data,"XLCACHE2",8)) { free(data); return 0; }
-    cache_io_t io={.position=data+8,.end=data+size-4,.valid=1};
+    if (!refresh) cache_load_icons();
+    cache_io_t io;
+    unsigned char *data=cache_read(cache_file,"XLCACHE3",&io);
+    if (!data) return 0;
     node_t *catalog=cache_catalog(&io);
-    if (io.valid) ui_icons_cache(&io);
-    valid=io.valid && io.position==io.end;
+    int valid=io.valid && io.position==io.end;
     free(data);
     if (!valid)
     {
         while (catalog) { node_t *next=catalog->next; free_entry(catalog); catalog=next; }
-        ui_icons_reset(); return 0;
+        return 0;
     }
+    if (refresh) cache_load_icons();
     if (refresh)
     {
         clear_positions();
@@ -167,7 +197,24 @@ int cache_load(int refresh)
     return 1;
 }
 
-// Publish complete snapshots atomically, retaining the last good cache on failure.
+// Publish each complete snapshot atomically.
+static int cache_save(const char *path, int images)
+{
+    asprintf(&temporary_file,"%s.%ld.tmp",path,(long)getpid());
+    FILE *file=fopen(temporary_file,"wb");
+    if (!file) { perror(temporary_file); free(temporary_file); temporary_file=NULL; return 0; }
+    cache_io_t io={.file=file,.valid=1,.hash=2166136261U};
+    cache_bytes(&io,images ? "XLIMAGES" : "XLCACHE3",8);
+    if (images) ui_icons_cache(&io);
+    else cache_catalog(&io);
+    if (fwrite(&io.hash,1,4,file)!=4) io.valid=0;
+    if (fclose(file)) io.valid=0;
+    if (io.valid && rename(temporary_file,path)) io.valid=0;
+    unlink(temporary_file); free(temporary_file); temporary_file=NULL;
+    return io.valid;
+}
+
+// Refresh desktop entries in the current locale and reuse the image format for all locales.
 int cache_rebuild(void)
 {
     cache_path(); if (!cache_file) return 0;
@@ -175,15 +222,7 @@ int cache_rebuild(void)
     // A forked refresh must not reuse decoded source images inherited from the old snapshot.
     int image_cache=imlib_get_cache_size(); imlib_set_cache_size(0); imlib_set_cache_size(image_cache);
     ui_load_entries(); ui_warm_icons();
-    asprintf(&temporary_file,"%s.%ld.tmp",cache_file,(long)getpid());
-    FILE *file=fopen(temporary_file,"wb"); if (!file) { perror(temporary_file); return 0; }
-    cache_io_t io={.file=file,.valid=1,.hash=2166136261U};
-    cache_bytes(&io,"XLCACHE2",8); cache_catalog(&io); ui_icons_cache(&io);
-    if (fwrite(&io.hash,1,4,file)!=4) io.valid=0;
-    if (fclose(file)) io.valid=0;
-    if (io.valid && rename(temporary_file,cache_file)) io.valid=0;
-    unlink(temporary_file); free(temporary_file); temporary_file=NULL;
-    return io.valid;
+    return cache_save(icons_file,1) && cache_save(cache_file,0);
 }
 
 // Remove incomplete output when the launcher cancels background work.
