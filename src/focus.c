@@ -580,6 +580,16 @@ static void tile_label(Imlib_Image buffer, node_t *entry, int y, int ox, int oy,
     if (!lines) return;
     const char *value=entry->name ? entry->name : entry->title; size_t offset=0,length=strlen(value);
     text_font_t font=focus_font("fonts.entries");
+#ifdef XLUNCH_PANGO
+    if (lines>1)
+    {
+        imlib_context_set_image(buffer);
+        imlib_context_set_color(color.r,color.g,color.b,color.a);
+        text_draw_wrapped(font,entry->x+padding-ox,y-oy,value,cell_width-padding*2,lines);
+        text_font_free(font);
+        return;
+    }
+#endif
     for (int line=0;line<lines && offset<length;line++)
     {
         size_t end=length;

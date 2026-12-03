@@ -262,6 +262,9 @@ void text_font_free(text_font_t font);
 int text_font_height(text_font_t font);
 void text_size(text_font_t font, const char *text, int *width, int *height);
 void text_draw(text_font_t font, int x, int y, const char *text);
+#ifdef XLUNCH_PANGO
+void text_draw_wrapped(text_font_t font, int x, int y, const char *text, int width, int lines);
+#endif
 text_font_t load_font();
 text_font_t load_prompt_font();
 void update_background_images();

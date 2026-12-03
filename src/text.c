@@ -104,6 +104,22 @@ void text_size(text_font_t font, const char *text, int *width, int *height)
     pango_layout_get_pixel_size(font,width,height);
 }
 
+// Let Pango choose Unicode line breaks and shorten the final visible line.
+void text_draw_wrapped(text_font_t font, int x, int y, const char *text, int width, int lines)
+{
+    if (width<=0 || !*text) return;
+    pango_layout_set_width(font,width*PANGO_SCALE);
+    pango_layout_set_height(font,-lines);
+    pango_layout_set_wrap(font,PANGO_WRAP_WORD);
+    pango_layout_set_ellipsize(font,PANGO_ELLIPSIZE_END);
+    pango_layout_set_alignment(font,PANGO_ALIGN_CENTER);
+    text_draw(font,x,y,text);
+    pango_layout_set_width(font,-1);
+    pango_layout_set_height(font,-1);
+    pango_layout_set_ellipsize(font,PANGO_ELLIPSIZE_NONE);
+    pango_layout_set_alignment(font,PANGO_ALIGN_LEFT);
+}
+
 // Draw only the ink area and blend it into the current Imlib2 image and clip.
 void text_draw(text_font_t font, int x, int y, const char *text)
 {
