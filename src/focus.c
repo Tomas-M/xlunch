@@ -13,6 +13,7 @@ static int navigation_count,nav_horizontal,nav_scroll,nav_extent;
 static node_t **view;
 static node_t *action_entries;
 static int view_count,selected=-1,hovered=-1,pressed_target,keyboard_target=5000,mouse_x,mouse_y,query_dragging;
+static int grid_content_height;
 static size_t query_cursor,query_anchor;
 static uint64_t query_blink_deadline;
 static int query_caret_visible=1;
@@ -24,6 +25,7 @@ static char **actions;
 static int action_count;
 static ui_rect_t header_rect,header_icon_rect,nav_rect,search_rect,heading_rect,grid_rect,footer_rect,session_rect,popup_rect,confirm_rect;
 static int pointer_target(int x, int y);
+static int tile_label(Imlib_Image buffer, node_t *entry, text_font_t font, int y, int ox, int oy, color_t color);
 
 // Convert profile dimensions to device pixels.
 static int px(const char *key) { return (int)lround(ui_number(key)*ui_scale()); }
@@ -59,6 +61,7 @@ static void actions_build(void)
     for (int i=0;i<action_count;i++)
     {
         node_t *entry=calloc(1,sizeof(*entry)); entry->id=strdup(actions[i]); entry->name=strdup(ui_field("action",actions[i],"label"));
+        entry->text_cell_width=-1;
         strncpyutf8(entry->title,entry->name,sizeof(entry->title)-1);
         entry->keywords=strdup(ui_field("action",actions[i],"command"));
         char *path=ui_icon_path(ui_field("action",actions[i],"icon"),px("grid.icon_size"));
@@ -440,7 +443,10 @@ void focus_positions(void)
     if (columns<1) columns=1;
     if (fixed && fixed*minimum+(fixed-1)*column_margin>grid_rect.w) { fprintf(stderr,"Configured Focus columns do not fit this window.\n"); exit(CONFIGERROR); }
     cell_width=(grid_rect.w-(columns-1)*column_margin)/columns;
-    cell_height=fmax(px("grid.tile_min_height"),size+px("grid.icon_text_gap")+px("grid.padding")*2+ui_number("grid.label_lines")*line_height("fonts.entries"));
+    int lines=ui_number("grid.label_lines"),padding=px("grid.padding"),gap=px("grid.icon_text_gap"),min_height=px("grid.tile_min_height");
+    text_font_t font=lines ? focus_font("fonts.entries") : NULL;
+    // Keep the nominal scroll stride separate from the fitted row heights.
+    cell_height=fmax(min_height,size+gap+padding*2+(font ? lines*text_font_height(font) : 0));
     rows=grid_rect.h/(cell_height+row_margin); if (rows<1) rows=1;
     for (node_t *entry=action_entries;entry;entry=entry->next) entry->hidden=!ui_entry_search(entry);
     int global_search=*commandline && !strcmp(ui_value("search.scope"),"all");
@@ -464,11 +470,40 @@ void focus_positions(void)
         }
         memcpy(ordered+installed,view,missing*sizeof(*view)); free(view); view=ordered;
     }
-    for (int i=0;i<view_count;i++)
+    // A row shares the height of its tallest fitted label and one icon baseline.
+    int y=grid_rect.y;
+    for (int first=0;first<view_count;first+=columns)
     {
-        view[i]->x=grid_rect.x+(i%columns)*(cell_width+column_margin);
-        view[i]->y=grid_rect.y+(i/columns)*(cell_height+row_margin)-(int)lround(scrolled_past*(cell_height+row_margin));
+        int end=first+columns<view_count ? first+columns : view_count,label_height=0;
+        for (int i=first;i<end;i++)
+        {
+            node_t *entry=view[i];
+            if (entry->text_cell_width!=cell_width)
+            {
+                entry->focus_label_height=font ? tile_label(NULL,entry,font,0,0,0,(color_t){0}) : 0;
+                entry->text_cell_width=cell_width;
+            }
+            if (entry->focus_label_height>label_height) label_height=entry->focus_label_height;
+        }
+        int block=size+(label_height ? gap+label_height : 0);
+        int height=fmax(min_height,block+padding*2);
+        for (int i=first;i<end;i++)
+        {
+            node_t *entry=view[i];
+            entry->x=grid_rect.x+(i-first)*(cell_width+column_margin);
+            entry->y=y;
+            entry->focus_height=height;
+            entry->focus_icon_top=(height-block)/2;
+        }
+        y+=height+row_margin;
     }
+    if (font) text_font_free(font);
+    grid_content_height=view_count ? y-grid_rect.y-row_margin : 0;
+    double maximum=focus_max_scroll();
+    scrolled_past=fmin(scrolled_past,maximum);
+    if (scroll_target>maximum) { scroll_target=maximum; scroll_start=scrolled_past; }
+    int offset=lround(scrolled_past*(cell_height+row_margin));
+    for (int i=0;i<view_count;i++) view[i]->y-=offset;
     if (selected>=view_count) selected=view_count-1;
 }
 
@@ -478,8 +513,7 @@ void focus_viewport(int *top, int *bottom) { *top=grid_rect.y; *bottom=grid_rect
 // Preserve partial rows while clamping the last row to the bottom of the viewport.
 double focus_max_scroll(void)
 {
-    int height=((view_count+columns-1)/columns)*(cell_height+row_margin)-row_margin;
-    return height>grid_rect.h ? (double)(height-grid_rect.h)/(cell_height+row_margin) : 0;
+    return grid_content_height>grid_rect.h ? (double)(grid_content_height-grid_rect.h)/(cell_height+row_margin) : 0;
 }
 
 // Compute track and thumb from actual content height and the configured hit width.
@@ -489,8 +523,7 @@ scrollbar_t focus_scrollbar(void)
         .y=grid_rect.y+px("scrollbar.inset"),.width=px("scrollbar.hit_width"),.height=grid_rect.h-px("scrollbar.inset")*2};
     double maximum=focus_max_scroll();
     if (!ui_bool("grid.visible") || !ui_bool("scrollbar.visible") || noscroll || maximum<=0 || bar.height<2) { bar.width=0; return bar; }
-    int content=((view_count+columns-1)/columns)*(cell_height+row_margin)-row_margin;
-    bar.thumb_height=fmax(px("scrollbar.min_thumb_height"),(double)bar.height*grid_rect.h/content);
+    bar.thumb_height=fmax(px("scrollbar.min_thumb_height"),(double)bar.height*grid_rect.h/grid_content_height);
     if (bar.thumb_height>=bar.height) bar.thumb_height=bar.height-1;
     bar.thumb_y=bar.y+lround((bar.height-bar.thumb_height)*scrolled_past/maximum); return bar;
 }
@@ -573,42 +606,47 @@ static color_t item_text(const char *component, color_t normal, int hovered, int
     return color;
 }
 
-// Draw a fixed number of UTF-8 label lines, reserving the same height in every tile.
-static void tile_label(Imlib_Image buffer, node_t *entry, int y, int ox, int oy, color_t color)
+// Fit the same label for row measurement and rendering.
+static int tile_label(Imlib_Image buffer, node_t *entry, text_font_t font, int y, int ox, int oy, color_t color)
 {
-    int lines=ui_number("grid.label_lines"),padding=px("grid.padding"),height=line_height("fonts.entries");
-    if (!lines) return;
+    int lines=ui_number("grid.label_lines"),padding=px("grid.padding"),width=cell_width-padding*2;
     const char *value=entry->name ? entry->name : entry->title; size_t offset=0,length=strlen(value);
-    text_font_t font=focus_font("fonts.entries");
+    if (!lines || !length || width<=0) return 0;
 #ifdef XLUNCH_PANGO
     if (lines>1)
     {
-        imlib_context_set_image(buffer);
-        imlib_context_set_color(color.r,color.g,color.b,color.a);
-        text_draw_wrapped(font,entry->x+padding-ox,y-oy,value,cell_width-padding*2,lines);
-        text_font_free(font);
-        return;
+        if (buffer)
+        {
+            imlib_context_set_image(buffer);
+            imlib_context_set_color(color.r,color.g,color.b,color.a);
+        }
+        return text_wrapped(font,entry->x+padding-ox,y-oy,value,width,lines,buffer!=NULL);
     }
 #endif
-    for (int line=0;line<lines && offset<length;line++)
+    int height=text_font_height(font),line=0;
+    for (;line<lines && offset<length;line++)
     {
         size_t end=length;
         if (line<lines-1)
         {
-            int width;
-            do { char *part=strndup(value+offset,end-offset); text_size(font,part,&width,NULL); free(part);
-                 if (width<=cell_width-padding*2) break;
+            int measured;
+            do { char *part=strndup(value+offset,end-offset); text_size(font,part,&measured,NULL); free(part);
+                 if (measured<=width) break;
                  end--; while (end>offset && ((unsigned char)value[end]&0xc0)==0x80) end--;
             } while (end>offset);
             if (end==offset) { end=offset+1; while (end<length && ((unsigned char)value[end]&0xc0)==0x80) end++; }
             size_t word=end; while (word>offset && !isspace((unsigned char)value[word-1])) word--;
             if (word>offset && end<length) end=word;
         }
-        char *part=strndup(value+offset,end-offset);
-        text(buffer,part,"fonts.entries",(ui_rect_t){entry->x+padding,y+line*height,cell_width-padding*2,height},color,1,ox,oy);
-        free(part); offset=end; while (offset<length && isspace((unsigned char)value[offset])) offset++;
+        if (buffer)
+        {
+            char *part=strndup(value+offset,end-offset);
+            text(buffer,part,"fonts.entries",(ui_rect_t){entry->x+padding,y+line*height,width,height},color,1,ox,oy);
+            free(part);
+        }
+        offset=end; while (offset<length && isspace((unsigned char)value[offset])) offset++;
     }
-    text_font_free(font);
+    return line*height;
 }
 
 // Fade clipped tiles into the actual background, preserving transparent profiles.
@@ -616,7 +654,7 @@ static void fade_grid_edge(Imlib_Image buffer, int ox, int oy, int upper)
 {
     if (!view_count) return;
     int edge=upper ? grid_rect.y : grid_rect.y+grid_rect.h;
-    int remaining=upper ? edge-view[0]->y : view[view_count-1]->y+cell_height-edge;
+    int remaining=upper ? edge-view[0]->y : view[view_count-1]->y+view[view_count-1]->focus_height-edge;
     int height=fmin(px("grid.fade_height"),fmin(grid_rect.h,remaining));
     if (height<=0) return;
     int start=upper ? edge : edge-height;
@@ -884,15 +922,13 @@ void focus_render(Imlib_Image buffer, int ox, int oy)
     if (ui_bool("grid.visible"))
     {
         imlib_context_set_cliprect(grid_rect.x-ox,grid_rect.y-oy,grid_rect.w,grid_rect.h);
+        text_font_t font=view_count && ui_number("grid.label_lines") ? focus_font("fonts.entries") : NULL;
         for (int i=0;i<view_count;i++)
         {
-            node_t *entry=view[i]; if (entry->y+cell_height<grid_rect.y || entry->y>grid_rect.y+grid_rect.h) continue;
-            ui_rect_t rect={entry->x,entry->y,cell_width,cell_height};
+            node_t *entry=view[i]; if (entry->y+entry->focus_height<grid_rect.y || entry->y>grid_rect.y+grid_rect.h) continue;
+            ui_rect_t rect={entry->x,entry->y,cell_width,entry->focus_height};
             item_box(buffer,"grid",rect,px("grid.tile_radius"),px("grid.tile_border_width"),ui_color("grid.tile_background",transparent),i==hovered,i==selected,keyboard_target==10000+i,ox,oy);
-            int size=px("grid.icon_size"),lines=ui_number("grid.label_lines");
-            int label_height=lines*line_height("fonts.entries"),text_gap=lines ? px("grid.icon_text_gap") : 0;
-            // Center the reserved icon/label block so every cell shares the same baseline.
-            int top=entry->y+fmax(px("grid.padding"),(cell_height-size-text_gap-label_height)/2);
+            int size=px("grid.icon_size"),top=entry->y+entry->focus_icon_top;
             ui_rect_t image_rect={entry->x+(cell_width-size)/2,top,size,size};
             int needs_install=ui_entry_needs_install(entry);
             if (entry->id) icon(buffer,entry->icon,image_rect,ox,oy,i!=hovered && needs_install ? 100-ui_number("grid.uninstalled_icon_opacity") : 0);
@@ -904,8 +940,9 @@ void focus_render(Imlib_Image buffer, int ox, int oy)
                 int badge=fmin(px("grid.install_icon_size"),size),inset=px("grid.install_icon_padding");
                 icon(buffer,ui_value("grid.install_icon"),(ui_rect_t){rect.x+rect.w-inset-badge,rect.y+inset,badge,badge},ox,oy,active ? 0 : 100-ui_number("grid.install_icon_opacity"));
             }
-            tile_label(buffer,entry,top+size+text_gap,ox,oy,item_text("grid",foreground,i==hovered,i==selected));
+            if (font) tile_label(buffer,entry,font,top+size+px("grid.icon_text_gap"),ox,oy,item_text("grid",foreground,i==hovered,i==selected));
         }
+        if (font) text_font_free(font);
         if (!view_count) text(buffer,!session_grid() && !strcmp(focus_group,"favorites") ? ui_value("favorites.empty_text") : ui_value("heading.empty_text"),"fonts.body",grid_rect,muted,1,ox,oy);
         imlib_context_set_cliprect(0,0,0,0);
         fade_grid_edge(buffer,ox,oy,1);
@@ -1013,7 +1050,9 @@ void focus_select(int index)
     if (!view_count || !ui_bool("grid.visible")) { selected=-1; return; }
     selected=index<1 ? 0 : index>view_count ? view_count-1 : index-1;
     keyboard_target=10000+selected; hoverset=KEYBOARD; hovered_entry=selected+1;
-    double row=(selected/columns),bottom=row+(double)cell_height/(cell_height+row_margin);
+    node_t *entry=view[selected];
+    double stride=cell_height+row_margin;
+    double row=(entry->y-grid_rect.y+lround(scrolled_past*stride))/stride,bottom=row+entry->focus_height/stride;
     if (row<scrolled_past) set_scroll_level(row);
     if (bottom>scrolled_past+(double)grid_rect.h/(cell_height+row_margin))
         set_scroll_level(bottom-(double)grid_rect.h/(cell_height+row_margin));
@@ -1128,7 +1167,7 @@ static int pointer_target(int x, int y)
     if (inside(nav_rect,x,y)) for (int i=0;i<navigation_count;i++) if (inside(navigation[i].rect,x,y)) return 1000+i;
     if (inside(search_rect,x,y)) return 5000;
     if (ui_bool("grid.visible") && inside(grid_rect,x,y))
-        for (int i=0;i<view_count;i++) if (inside((ui_rect_t){view[i]->x,view[i]->y,cell_width,cell_height},x,y)) return 10000+i;
+        for (int i=0;i<view_count;i++) if (inside((ui_rect_t){view[i]->x,view[i]->y,cell_width,view[i]->focus_height},x,y)) return 10000+i;
     return 0;
 }
 

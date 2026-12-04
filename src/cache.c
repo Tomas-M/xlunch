@@ -30,7 +30,7 @@ static void clear_positions(void)
 void cache_remember_position(node_t *entry)
 {
     int top,bottom; entry_viewport(&top,&bottom);
-    int y=fmax(top,entry->y),height=fmin(bottom,entry->y+cell_height)-y;
+    int y=fmax(top,entry->y),height=fmin(bottom,entry->y+(focus_mode ? entry->focus_height : cell_height))-y;
     if (entry->hidden || height<=0) return;
     previous_positions=realloc(previous_positions,(previous_count+1)*sizeof(*previous_positions));
     previous_positions[previous_count++]=(cached_position_t){strdup(entry->id),entry->x,y,cell_width,height};
