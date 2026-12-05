@@ -93,6 +93,7 @@ struct option long_options[] =
         {"rebuild-cache",          no_argument,       0, 1033},
         {"class",                  required_argument, 0, 1034},
         {"center-window",          no_argument,       0, 1035},
+        {"override-redirect",      no_argument,       0, 1036},
         {"button",                required_argument, 0, 'A'},
         {"textafter",             no_argument,       0, 'a'},
         {"border",                required_argument, 0, 'b'},
@@ -226,6 +227,7 @@ int nostdin = 0;
 
 int hoverset=MOUSE;
 int desktop_mode=0;
+int override_redirect=0;
 int lock;
 
 /* areas to update */
@@ -496,8 +498,8 @@ int main(int argc, char **argv){
     // Leave the cursor unset so the window inherits the desktop's cursor.
     win = XCreateWindow(disp, DefaultRootWindow(disp), uposx, uposy, screen_width, screen_height, 0, vinfo.depth, InputOutput, vinfo.visual, CWColormap | CWBorderPixel | CWBackPixel, &attr);
 
-    // absolute fullscreen mode by overide redirect
-    if (!windowed && desktop_mode)
+    // Map outside WM control when requested, or for the fullscreen desktop.
+    if (override_redirect || (!windowed && desktop_mode))
     {
         unsigned long valuemask = CWOverrideRedirect;
         XSetWindowAttributes attributes;

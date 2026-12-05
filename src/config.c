@@ -368,6 +368,9 @@ void handle_option(int c, char *optarg) {
         case 1035:
             center_window=1;
             break;
+        case 1036:
+            override_redirect=1;
+            break;
 
         case 'a':
             text_after = 1;
@@ -561,6 +564,7 @@ void handle_option(int c, char *optarg) {
                             "        -W, --windowed                     Start in windowed mode\n"
                             "        --center-window                    Center a window on the X screen, overriding\n"
                             "                                           --xposition and --yposition (requires -W)\n"
+                            "        --override-redirect                Map the window without control of the window manager.\n"
                             "        --title                            Specifies the title to put on the window when\n"
                             "                                           running in windowed mode.\n"
                             "        --icon                             Specifies the icon to put on the window when\n"

@@ -206,6 +206,7 @@ extern int stdin_poll_timeout;
 extern int nostdin;
 extern int hoverset;
 extern int desktop_mode;
+extern int override_redirect;
 extern int lock;
 extern Imlib_Updates updates, current_update;
 extern Imlib_Image background;

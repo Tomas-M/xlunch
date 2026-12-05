@@ -53,6 +53,7 @@ usage: xlunch [options]
         -W, --windowed                     Start in windowed mode
         --center-window                    Center a window on the X screen, overriding
                                            --xposition and --yposition (requires -W)
+        --override-redirect                Map the window without control of the window manager.
         --title                            Specifies the title to put on the window when
                                            running in windowed mode.
         --icon                             Specifies the icon to put on the window when
